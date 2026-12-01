@@ -320,7 +320,7 @@ $$\tilde{p}\, \tilde{q} = \sum_{j} \left(\sum_{k+\ell=j} \psi(c_{p,k}) \psi(c_{q
 The coefficients of $\tilde{p}\, \tilde{q}$ are exactly the $u_j$. Hence the method:
 
 1) **Prologue.** Split $p$ and $q$ into blocks of $n/2$ bits, and map these blocks to coefficients in $\mathbb{F}$ ($\psi(c_{p,j})$ and $\psi(c_{q,j})$), forming two polynomials $\tilde{p}$ and $\tilde{q}$ over $\mathbb{F}$. With the basis $A$, this mapping is only a change of the way the bits are stored: each block is zero-extended to $n$ bits (in the implementation, $n = 64$: each 32-bit chunk is stored in a 64-bit word, function `expand`).
-2) Compute $\tilde{r} = \tilde{p} \times \tilde{q} = \sum_j u_j X^j$ in $\mathbb{F}[X]$, by any means. The polynomial $\tilde{r}$ has $\#\text{blocks}(p) + \#\text{blocks}(q) - 1$ coefficients.
+2) Compute $\tilde{r} = \tilde{p} \times \tilde{q} = \sum_j u_j X^j$ in $\mathbb{F}[X]$, by any means. The polynomial $\tilde{r}$ has $`\#\text{blocks}(p) + \#\text{blocks}(q) - 1`$ coefficients.
 3) **Epilogue.** The binary polynomial $\psi^{-1}(u_j)$ has degree up to $n-2$, and is placed at degree $j \cdot n/2$ in $r = p\,q$: the block $j$ covers the degrees $j \cdot n/2 \ldots j \cdot n/2 + n - 2$, and the next block starts at degree $(j+1) \cdot n/2$. Consecutive blocks therefore overlap, and each degree is covered by at most two blocks. The result $r$ is obtained by writing the coefficients $\psi^{-1}(u_j)$ (again a change of representation) at these positions and adding the overlapping parts together (function `contract`: the output block $j$, of $n/2$ bits, is the sum of the upper half of the word of index $j-1$ and the lower half of the word of index $j$).
 
 #### Product in $\mathbb{F}[X]$ from binary polynomial products
