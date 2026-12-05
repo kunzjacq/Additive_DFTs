@@ -1,7 +1,7 @@
 # Additive Discrete Fourier Transforms (DFTs) and application to fast products of binary polynomials
 A C++20 implementation of several additive DFT algorithms over $F_2$, and their application to fast binary polynomial multiplication.
 
-The implementation targets the x86_64 architecture with the SSE2, SSE4.1, POPCNT and PCLMULQDQ instruction sets (the build uses `-march=native`, which also enables AVX2, BMI1 and, on CPUs such as Zen 3+ or Intel Ice Lake+, VPCLMULQDQ; see [CPU requirements](#cpu-requirements)). Test programs showcase the different algorithms and test their correctness; see [Programs](#programs). See [code_guide.md](code_guide.md) for a map of the source code.
+The implementation targets the x86_64 architecture with the SSE2, SSE4.1, POPCNT and PCLMULQDQ instruction sets (the build uses `-march=native`, which also enables AVX2, BMI1 and, on CPUs such as Zen 3+ or Intel Ice Lake+, VPCLMULQDQ, and on CPUs with AVX-512 such as Zen 4+, AVX-512F and AVX-512BW; see [CPU requirements](#cpu-requirements)). Test programs showcase the different algorithms and test their correctness; see [Programs](#programs). See [code_guide.md](code_guide.md) for a map of the source code.
 
 Algorithms implemented are: Von zur Gathen - Gerhard algorithm with Cantor bases (also called the Wang-Zhu-Cantor algorithm), and the Mateer-Gao algorithm. Both of them are described in Todd Mateer's Master's Thesis (available at https://tigerprints.clemson.edu/all_dissertations/231/). Reverse algorithms are also implemented.
 
@@ -32,128 +32,97 @@ Each variant is available in an in-place and in an out-of-place version. The in-
 **Optimizations:**
 - **Fused polynomial product**. Outside of initialization/exit operations, the product performs a DFT, then a pointwise product in $K=\mathbb{F}_{2^{64}}$, then an inverse DFT. These three operations implement a polynomial product in $K$; but the DFT is itself recursive and the last operations before the pointwise product are also DFTs of size $R$ = 4, 16 or 256 words. Let $k=\mathbb{F}_R$ be the subfield of $K$ with $R$ elements. The pointwise products are performed on a set of the form $a+k$ for some $a$. Considered together with the pointwise product and the corresponding inverse DFTs, the last stages of the DFT therefore form small polynomial products in $K[X]$ modulo the polynomial $x^R + x + c$, with $c = a^R + a$, which vanishes on $a+k$. The optimized variant does not perform these DFT stages on rows of 16 words (4 words for the smallest sizes): it computes the product of the rows directly.
 
-  **Implementation.** A row product is computed with Karatsuba on carry-less 64x64-bit products that are left unreduced (the reduction is linear over $\mathbb{F}_2$ and done once at the end), then reduced modulo $x^R + x + c$, which costs one multiplication by $c$ per coefficient since $x^R = x + c$. When the CPU supports it (see [CPU requirements](#cpu-requirements)), two rows are processed at once with 256-bit `vpclmulqdq`; otherwise a 128-bit version is used. The direct product beats the chain of DFTs for $R = 4$ and $16$ (by a factor of 2 to 3 on a row) but not for $R = 256$, hence the choice of these row sizes. See `code_guide.md` for more details.
+  **Implementation.** A row product is computed with Karatsuba on carry-less 64x64-bit products that are left unreduced (the reduction is linear over $\mathbb{F}_2$ and done once at the end), then reduced modulo $x^R + x + c$, which costs one multiplication by $c$ per coefficient since $x^R = x + c$. When the build targets it (see [CPU requirements](#cpu-requirements)), four rows are processed at once with 512-bit `vpclmulqdq` (AVX-512), or two rows with 256-bit `vpclmulqdq`; otherwise a 128-bit version is used. The direct product beats the chain of DFTs for $R = 4$ and $16$ (by a factor of 2 to 3 on a row) but not for $R = 256$, hence the choice of these row sizes. See `code_guide.md` for more details.
 - **Base case.** For small products (operands of at most $2^{15}$ bits, i.e. 512 64-bit words, so results of up to $2^{16}$ bits), the DFT is not used at all: the product is computed directly by Karatsuba on carry-less 64x64-bit products (one `pclmulqdq` for operands of at most 64 bits, three for 128 bits, and so on). The operands are processed as arrays of 128-bit digits (2 words) kept in vector registers, which makes the additions and the reassembly of the result cheap; this is the organization of the hand-crafted small products of gf2x. This is faster than the DFT-based product up to $2^{16}$ bits (about 1.15 times faster at $2^{16}$, and more than 10 times faster at $2^{8}$, compared to the DFT-based product of the optimized variant), and slower above (1.2 times at $2^{17}$). This crossover was set by experiment (macro `MG_FUSED_BASE_LOGN` in `mg_fused.cpp`; `MG_FUSED_BASE_LOGN=-1` disables the base case).
 - **Taylor decompositions.** The optimized variant also uses faster Taylor decompositions (`include/mg_taylor_opt.h`): two levels of the recursion are merged into one step, and the decomposition of rows of 8 and 16 words is done in AVX2 registers. They are worth 3 to 6% of the time of a product at sizes of $2^{18}$ bits and more (where the DFT is used), and give the same results as the original functions. The plain variant still uses the original ones. See [taylor_merge.md](taylor_merge.md).
 
-The optimized variant is 13 to 15 times faster than the plain one up to $2^{10}$ bits, 2.9 to 11 times faster from $2^{11}$ to $2^{15}$, 2 times faster at $2^{16}$, and the difference then decreases: 1.4 to 1.5 times at $2^{17}$ to $2^{20}$, 1.2 times at $2^{27}$ to $2^{30}$, and 1.1 times from $2^{31}$ on. See [Plain variant](#plain-variant).
+The optimized variant (both built for AVX-512, on a 9800X3D) is 12 to 19 times faster than the plain one up to $2^{10}$ bits, 3 to 13 times faster from $2^{11}$ to $2^{15}$, 2 times faster at $2^{16}$, and the difference then decreases: 1.8 to 2 times at $2^{17}$ to $2^{20}$, 1.5 to 1.8 times at $2^{21}$ to $2^{28}$, 1.3 to 1.4 times at $2^{29}$ to $2^{32}$, and 1.2 to 1.26 times from $2^{33}$ on. See [Plain variant](#plain-variant).
 
 **Limitations and origin of the base case.** All the timings in this document are for polynomials of degree $2^{u-1} - 1$, i.e. for sizes that are powers of 2. Unlike `gf2x`, the implementation (both variants) is not optimized for other sizes: the size of the DFTs, and the size of the operands in the base case, are rounded up to a power of 2, so that the time of a product only increases in steps, at the powers of 2, and the product of two polynomials of a size just above a power of 2 takes about as long as a product of the next power of 2. `gf2x` on the other hand has code specialized for many sizes (1 to 9 words, then a choice of Toom-Cook variants for each size), and its time increases more smoothly. The organization of the base case (Karatsuba on 128-bit digits kept in vector registers) was inspired by the hand-crafted small products of `gf2x`.
 
 #### Product computation time results
 
-Experiments on a PC with an AMD Ryzen 9 5950X CPU and 64GB of DDR4 RAM @1800MHz (3600 MT/s), with gf2x 1.3, are summarized below. Results are for the in-place product variant. The code was compiled with gcc 13.3 using `-march=native` (which enables the 256-bit `vpclmulqdq` code path on this CPU). All figures, for both variants and for gf2x, come from one run of the script `benchmark.sh` (the raw numbers are in `2026-10-results_in_place.csv`). Each time is an average over repeated runs, which are timed in batches (a batch lasts at least 1 ms, and runs are repeated until 2 s have elapsed; for the largest sizes, this means a single run), as reading the clock takes about 25 ns, which is not negligible for the smallest sizes. The results of the plain variant are checked against gf2x at every size up to $2^{35}$, and those of the optimized variant up to $2^{25}$ only (`benchmark.sh` limits the comparison to save time). Above $2^{25}$, the results of the optimized variant were therefore not compared with gf2x's. gf2x was not run for $u = 36$ and $37$ (not enough memory); the in-place product of size $2^{36}$ needs 28 GiB and that of size $2^{37}$ needs 56 GiB (see the memory requirements below), which is close to the 64GB available.
+Experiments on a PC with an AMD Ryzen 7 9800X3D CPU (Zen 5, 8 cores, full-width AVX-512) and 64GB of DDR5 RAM at 6400 MT/s, with gf2x 1.3, are summarized below. Results are for the in-place product variant. The code was compiled with gcc 13.3 using `-march=native`, which enables the 512-bit `vpclmulqdq` code path on this CPU (see [CPU requirements](#cpu-requirements)); the times labelled AVX2 come from the same code built with `-DMG_NO_ZMM_CLMUL`, which selects the 256-bit path instead. The raw numbers are in `2026-12-results_in_place.csv`. The gf2x times come from a run of the script `benchmark.sh`, in which the results of the plain variant were checked against gf2x at every size up to $2^{35}$, and those of the optimized variant up to $2^{25}$. The Mateer-Gao times come from runs of `product_bench` (one run for each variant and code path), which does not check the results; the results of the AVX-512 build were checked against gf2x separately with `product_test`, for both variants at every size up to $2^{27}$. Each time is an average over repeated runs, which are timed in batches (a batch lasts at least 1 ms, and runs are repeated until 2 s have elapsed; for the largest sizes, this means a single run), as reading the clock takes about 25 ns, which is not negligible for the smallest sizes. gf2x was not run for $u = 36$ and $37$ (not enough memory); the in-place product of size $2^{36}$ needs 28 GiB and that of size $2^{37}$ needs 56 GiB (see the memory requirements below), which is close to the 64GB available. Results on earlier machines (AMD Ryzen 9 5950X in 2026, AMD Ryzen 9 3900X in 2021) are in [older_results.md](older_results.md).
 
-|Output log2 size|gf2x (sec.)|optimized Mateer-Gao (sec.)|speed ratio (gf2x time / optimized time)|
-|:----:|:----:|:----:|:----:|
-|8| 6.451e-09| 6.497e-09| 0.99|
-|9| 9.516e-09| 1.288e-08| 0.74|
-|10| 2.016e-08| 2.417e-08| 0.83|
-|11| 9.491e-08| 6.641e-08| 1.43|
-|12| 2.795e-07| 1.999e-07| 1.40|
-|13| 8.113e-07| 5.923e-07| 1.37|
-|14| 2.503e-06| 1.778e-06| 1.41|
-|15| 7.762e-06| 5.392e-06| 1.44|
-|16| 2.282e-05| 1.632e-05| 1.40|
-|17| 6.455e-05| 4.648e-05| 1.39|
-|18| 0.0001793| 0.0001018| 1.76|
-|19| 0.0004933| 0.0002203| 2.24|
-|20| 0.001261| 0.0004674| 2.70|
-|21| 0.003501| 0.001037| 3.38|
-|22| 0.00715| 0.002186| 3.27|
-|23| 0.01605| 0.004945| 3.25|
-|24| 0.03914| 0.01044| 3.75|
-|25| 0.08253| 0.02202| 3.75|
-|26| 0.1965| 0.04765| 4.12|
-|27| 0.3784| 0.1013| 3.74|
-|28| 0.9347| 0.2442| 3.83|
-|29| 2.497| 0.559| 4.47|
-|30| 3.761| 1.234| 3.05|
-|31| 9.937| 2.833| 3.51|
-|32| 22.08| 6.355| 3.47|
-|33| 87.75| 14.19| 6.18|
-|34| 130.8| 31.47| 4.16|
-|35| 572.3| 68.93| 8.30|
-|36| not enough memory| 150.7| -|
-|37| not enough memory| 329.1| -|
+|Output log2 size|gf2x (sec.)|optimized Mateer-Gao, AVX2 (sec.)|optimized Mateer-Gao, AVX-512 (sec.)|AVX-512 speedup (AVX2 time / AVX-512 time)|speed ratio (gf2x time / optimized AVX-512 time)|
+|:----:|:----:|:----:|:----:|:----:|:----:|
+|8| 4.481e-09| 4.663e-09| 4.513e-09| 1.03| 0.99|
+|9| 7.051e-09| 1.168e-08| 1.169e-08| 1.00| 0.60|
+|10| 1.526e-08| 2.202e-08| 2.2e-08| 1.00| 0.69|
+|11| 6.508e-08| 4.733e-08| 4.71e-08| 1.00| 1.38|
+|12| 1.993e-07| 1.507e-07| 1.489e-07| 1.01| 1.34|
+|13| 5.612e-07| 4.443e-07| 4.444e-07| 1.00| 1.26|
+|14| 1.727e-06| 1.344e-06| 1.344e-06| 1.00| 1.28|
+|15| 5.506e-06| 4.074e-06| 4.073e-06| 1.00| 1.35|
+|16| 1.592e-05| 1.228e-05| 1.228e-05| 1.00| 1.30|
+|17| 4.671e-05| 3.673e-05| 2.584e-05| 1.42| 1.81|
+|18| 0.0001276| 7.996e-05| 5.587e-05| 1.43| 2.28|
+|19| 0.0003594| 0.0001728| 0.0001199| 1.44| 3.00|
+|20| 0.0009074| 0.0003725| 0.0002557| 1.46| 3.55|
+|21| 0.002256| 0.0008025| 0.0005496| 1.46| 4.10|
+|22| 0.004549| 0.00172| 0.001177| 1.46| 3.87|
+|23| 0.01026| 0.003716| 0.002554| 1.46| 4.02|
+|24| 0.02471| 0.007868| 0.005403| 1.46| 4.57|
+|25| 0.05034| 0.0167| 0.01147| 1.46| 4.39|
+|26| 0.1224| 0.03536| 0.02433| 1.45| 5.03|
+|27| 0.2496| 0.0745| 0.05129| 1.45| 4.87|
+|28| 0.6028| 0.1638| 0.1154| 1.42| 5.22|
+|29| 1.611| 0.3704| 0.277| 1.34| 5.81|
+|30| 2.512| 0.8471| 0.6764| 1.25| 3.71|
+|31| 6.556| 1.838| 1.499| 1.23| 4.37|
+|32| 14.85| 4.089| 3.418| 1.20| 4.34|
+|33| 58.86| 8.851| 7.537| 1.17| 7.81|
+|34| 91.04| 19.1| 16.31| 1.17| 5.58|
+|35| 388.2| 41.11| 35.58| 1.16| 10.91|
+|36| not enough memory| 89.37| 77.89| 1.15| -|
+|37| not enough memory| 194.9| 170.9| 1.14| -|
 
 ![Execution times](times.png)
 
 ![Speed ratio](speed_ratio.png)
 
-The graphs also show the plain variant (grey dashed lines), described below. The optimized variant is as fast as gf2x at $2^{8}$ bits and 1.2 to 1.35 times slower at $2^{9}$ and $2^{10}$, where gf2x uses hand-crafted code for each size. It is faster than gf2x from $2^{11}$ on: 1.4 times faster up to $2^{17}$, then 1.8 times at $2^{18}$, 2.2 times at $2^{19}$ and 2.7 times at $2^{20}$; from $2^{21}$ to $2^{35}$ it is 3 to 8 times faster. The gf2x times are irregular for large sizes (the ratio is 3.05 at $2^{30}$ and 6.18 at $2^{33}$, for instance); the Mateer-Gao times, on the other hand, grow regularly, by a factor of about 2.2 each time the size doubles. The product of size $2^{37}$ takes 329 s.
+The graphs also show the optimized variant with the AVX2 code path (orange) and the plain variant (grey dashed lines), described below. The optimized variant is as fast as gf2x at $2^{8}$ bits and 1.4 to 1.7 times slower at $2^{9}$ and $2^{10}$, where gf2x uses hand-crafted code for each size. It is faster than gf2x from $2^{11}$ on: 1.3 to 1.4 times faster up to $2^{16}$, then 1.8 times at $2^{17}$, 2.3 times at $2^{18}$ and 3 to 3.6 times at $2^{19}$ and $2^{20}$; from $2^{21}$ to $2^{35}$ it is 3.7 to 11 times faster. The gf2x times are irregular for large sizes (the ratio is 3.71 at $2^{30}$ and 7.81 at $2^{33}$, for instance); the Mateer-Gao times, on the other hand, grow regularly, by a factor of 2.1 to 2.4 each time the size doubles. The product of size $2^{37}$ takes 171 s.
+
+**AVX-512.** Up to $2^{16}$ bits, the optimized variant uses its base case, which has no 512-bit code: both builds have the same times. From $2^{17}$ to $2^{28}$ the 512-bit code makes the optimized variant 1.42 to 1.46 times faster. The gain then decreases with the size, to 1.2 at $2^{32}$ and 1.14 at $2^{37}$: at these sizes a growing part of the time is spent moving data between the memory and the CPU, which wider vectors do not speed up (the memory bandwidth of this CPU is about 64 GB/s for reads, limited by the link between its single core chiplet and the memory controller).
 
 ### Plain variant
 
 Main files: `libfft/mg.cpp`, `include/mg.h`.
 
-It is a direct implementation of the Mateer-Gao DFT, kept as a reference, as it is closer to the description of the algorithm (see [code_guide.md](code_guide.md)). Its memory requirements are the same as those of the optimized variant. Its times, measured as described above in the same run, are compared to those of the optimized variant below:
+It is a direct implementation of the Mateer-Gao DFT, kept as a reference, as it is closer to the description of the algorithm (see [code_guide.md](code_guide.md)). Its memory requirements are the same as those of the optimized variant. Its times, measured as described above, are compared to those of the optimized variant below. The plain variant gains less from the 512-bit code than the optimized one (1.1 to 1.23 times faster from $2^{17}$ to $2^{28}$, 1.08 to 1.1 from $2^{33}$ on), because the row products of the optimized variant, which process four rows at once with 512-bit vectors, have no equivalent in it; at $2^{9}$ to $2^{11}$, its AVX-512 build is 2 to 6% slower.
 
-|Output log2 size|plain Mateer-Gao (sec.)|optimized Mateer-Gao (sec.)|optimized is faster than plain by a factor|
-|:----:|:----:|:----:|:----:|
-|8| 9.546e-08| 6.497e-09| 14.69|
-|9| 1.716e-07| 1.288e-08| 13.33|
-|10| 3.524e-07| 2.417e-08| 14.58|
-|11| 7.439e-07| 6.641e-08| 11.20|
-|12| 1.585e-06| 1.999e-07| 7.93|
-|13| 3.357e-06| 5.923e-07| 5.67|
-|14| 7.106e-06| 1.778e-06| 4.00|
-|15| 1.55e-05| 5.392e-06| 2.87|
-|16| 3.245e-05| 1.632e-05| 1.99|
-|17| 6.849e-05| 4.648e-05| 1.47|
-|18| 0.0001462| 0.0001018| 1.44|
-|19| 0.0003095| 0.0002203| 1.40|
-|20| 0.000659| 0.0004674| 1.41|
-|21| 0.001402| 0.001037| 1.35|
-|22| 0.002979| 0.002186| 1.36|
-|23| 0.006423| 0.004945| 1.30|
-|24| 0.01346| 0.01044| 1.29|
-|25| 0.0281| 0.02202| 1.28|
-|26| 0.059| 0.04765| 1.24|
-|27| 0.1249| 0.1013| 1.23|
-|28| 0.2987| 0.2442| 1.22|
-|29| 0.6726| 0.559| 1.20|
-|30| 1.466| 1.234| 1.19|
-|31| 3.145| 2.833| 1.11|
-|32| 7.037| 6.355| 1.11|
-|33| 15.64| 14.19| 1.10|
-|34| 34.7| 31.47| 1.10|
-|35| 75.71| 68.93| 1.10|
-|36| 169.4| 150.7| 1.12|
-|37| 370.8| 329.1| 1.13|
-
-#### Earlier results of the plain variant (AMD 3900X, 2021)
-
-The first version of this benchmark, in 2021, was run on an AMD Ryzen 9 3900X PC with 64GB of RAM, with gf2x 1.3 and the plain variant as it was then (in-place product). The raw numbers, for sizes $2^{10}$ and above, are in `2021-05-results_in_place.csv`; those for sizes $2^{16}$ and above are given below, next to the times of the current code on the 5950X (previous tables). In the 2021 run, the clock was read after each run and the time is the average over the runs; this adds a few tens of nanoseconds to each run, which has no noticeable effect at these sizes.
-
-|Output log2 size|gf2x (sec.)|plain Mateer-Gao (sec.)|plain Mateer-Gao, current code on the 5950X (sec.)|speedup of the plain variant|
-|:----:|:----:|:----:|:----:|:----:|
-|16| 2.809e-05| 7.078e-05| 3.245e-05| 2.18|
-|17| 8.117e-05| 0.0001523| 6.849e-05| 2.22|
-|18| 0.0002241| 0.0003287| 0.0001462| 2.25|
-|19| 0.0006243| 0.0007025| 0.0003095| 2.27|
-|20| 0.001921| 0.001496| 0.000659| 2.27|
-|21| 0.003855| 0.003187| 0.001402| 2.27|
-|22| 0.008008| 0.006811| 0.002979| 2.29|
-|23| 0.01774| 0.01449| 0.006423| 2.26|
-|24| 0.04493| 0.03036| 0.01346| 2.26|
-|25| 0.09081| 0.06374| 0.0281| 2.27|
-|26| 0.2167| 0.1359| 0.059| 2.30|
-|27| 0.4348| 0.2925| 0.1249| 2.34|
-|28| 1.039| 0.6303| 0.2987| 2.11|
-|29| 2.66| 1.346| 0.6726| 2.00|
-|30| 4.489| 2.859| 1.466| 1.95|
-|31| 12.13| 5.99| 3.145| 1.90|
-|32| 27.14| 12.66| 7.037| 1.80|
-|33| 103.7| 26.93| 15.64| 1.72|
-|34| 166.7| 57.22| 34.7| 1.65|
-|35| 682.8| 120.1| 75.71| 1.59|
-|36| not enough memory| 252| 169.4| 1.49|
-|37| not enough memory| 533| 370.8| 1.44|
-
-The times of 2021 are worse than the current ones, for two reasons:
-- **The processor.** The 3900X (Zen 2) is slower than the 5950X (Zen 3). With the same version of gf2x, the 5950X is $1.07$ to $1.5$ times faster than the 3900X for these sizes (about $1.1$ to $1.3$ for most of them). This gives an idea of the effect of the machine alone.
-- **Optimizations of the plain variant since 2021.** The plain Mateer-Gao product is $1.4$ to $2.3$ times faster, so $1.3$ to $2.1$ times faster than the machine alone explains. Three optimizations were made to the plain code: the reduction modulo the minimal polynomial of $\mathbb{F}_{2^{64}}$ uses a 16-entry table (instruction `pshufb`) instead of a third carry-less multiplication (in the field product and in the evaluation of degree 1 polynomials); the evaluation of degree 1 polynomials uses the 256-bit `vpclmulqdq` (two carry-less products per instruction) when the build targets it; and the lowest level of the DFT (rows of 4 words) is computed by kernels that keep the row in registers (`MG_ROW4`). The speedup is about $2.2$ to $2.3$ for sizes $2^{16}$ to $2^{27}$ and decreases for larger sizes (to $1.4$ at $2^{37}$), where the last stages of the DFT weigh less.
+|Output log2 size|plain Mateer-Gao, AVX2 (sec.)|plain Mateer-Gao, AVX-512 (sec.)|AVX-512 speedup of the plain variant|optimized Mateer-Gao, AVX-512 (sec.)|optimized is faster than plain (AVX-512) by a factor|
+|:----:|:----:|:----:|:----:|:----:|:----:|
+|8| 8.763e-08| 8.709e-08| 1.01| 4.513e-09| 19.30|
+|9| 1.435e-07| 1.459e-07| 0.98| 1.169e-08| 12.49|
+|10| 2.658e-07| 2.822e-07| 0.94| 2.2e-08| 12.83|
+|11| 5.821e-07| 6.058e-07| 0.96| 4.71e-08| 12.86|
+|12| 1.211e-06| 1.211e-06| 1.00| 1.489e-07| 8.13|
+|13| 2.76e-06| 2.672e-06| 1.03| 4.444e-07| 6.01|
+|14| 6.043e-06| 5.777e-06| 1.05| 1.344e-06| 4.30|
+|15| 1.294e-05| 1.222e-05| 1.06| 4.073e-06| 3.00|
+|16| 2.713e-05| 2.507e-05| 1.08| 1.228e-05| 2.04|
+|17| 5.71e-05| 5.179e-05| 1.10| 2.584e-05| 2.00|
+|18| 0.0001209| 0.0001078| 1.12| 5.587e-05| 1.93|
+|19| 0.0002551| 0.0002241| 1.14| 0.0001199| 1.87|
+|20| 0.0005417| 0.0004669| 1.16| 0.0002557| 1.83|
+|21| 0.001142| 0.0009727| 1.17| 0.0005496| 1.77|
+|22| 0.002405| 0.002026| 1.19| 0.001177| 1.72|
+|23| 0.005092| 0.004266| 1.19| 0.002554| 1.67|
+|24| 0.01063| 0.00882| 1.21| 0.005403| 1.63|
+|25| 0.02225| 0.01832| 1.21| 0.01147| 1.60|
+|26| 0.04651| 0.03808| 1.22| 0.02433| 1.56|
+|27| 0.09676| 0.07879| 1.23| 0.05129| 1.54|
+|28| 0.2083| 0.1722| 1.21| 0.1154| 1.49|
+|29| 0.4622| 0.3933| 1.18| 0.277| 1.42|
+|30| 1.036| 0.9096| 1.14| 0.6764| 1.34|
+|31| 2.265| 2.021| 1.12| 1.499| 1.35|
+|32| 4.862| 4.373| 1.11| 3.418| 1.28|
+|33| 10.43| 9.483| 1.10| 7.537| 1.26|
+|34| 22.36| 20.48| 1.09| 16.31| 1.26|
+|35| 47.77| 44.01| 1.09| 35.58| 1.24|
+|36| 103.5| 95.49| 1.08| 77.89| 1.23|
+|37| 223.5| 205.6| 1.09| 170.9| 1.20|
 
 ### Memory requirements
 
@@ -179,7 +148,7 @@ For $u = 37$, i.e. a product of two polynomials of degree $2^{36}-1$, each input
 
 ### CPU requirements
 
-The polynomial product code uses a fast implementation of multiplication in $\mathrm{GF}(2^{64})$, which is implemented multiple ways in the source, using PCLMULQDQ, POPCNT and SSE intrinsics. The 256-bit `vpclmulqdq` code path is used when the build targets VPCLMULQDQ (see `MG_USE_YMM_CLMUL` in `include/mg_templates.h`); the programs check at startup that the CPU supports the instruction sets the build targets (see [Programs](#programs)).
+The polynomial product code uses a fast implementation of multiplication in $\mathrm{GF}(2^{64})$, which is implemented multiple ways in the source, using PCLMULQDQ, POPCNT and SSE intrinsics. The 256-bit `vpclmulqdq` code path is used when the build targets VPCLMULQDQ (see `MG_USE_YMM_CLMUL` in `include/mg_templates.h`), and the 512-bit one when it also targets AVX-512F and AVX-512BW (`MG_USE_ZMM_CLMUL`; it is used for the evaluation of degree 1 polynomials in the DFT, the pointwise products and the row products of the optimized variant). Building with `-DMG_NO_ZMM_CLMUL` selects the 256-bit path on a CPU with AVX-512. On the 9800X3D (Zen 5), the 512-bit path makes the optimized product 1.14 to 1.46 times faster than the 256-bit one for sizes of $2^{17}$ bits and more (see the results above). It has not been tried on Zen 4, which executes 512-bit instructions as two 256-bit halves, nor on Intel CPUs; the programs check at startup that the CPU supports the instruction sets the build targets (see [Programs](#programs)).
 
 ## Cantor bases for large field sizes
 
@@ -191,7 +160,7 @@ The build produces four programs, described below, in the build directory (see [
 
 ### `product_test`: products of binary polynomials, checked against gf2x
 
-Multiplies random polynomials of degree $2^{u-1} - 1$ (the result has $2^u$ bits) with the Mateer-Gao product, times it, and compares the result with the one of gf2x. It is only built if gf2x is found (see [Build instructions](#build-instructions)). It requires AVX2, BMI1, POPCNT and PCLMULQDQ (and VPCLMULQDQ when the build targets it), and exits with code 2 otherwise; it exits with code 0 if all comparisons succeeded, and 1 on a wrong result or invalid options.
+Multiplies random polynomials of degree $2^{u-1} - 1$ (the result has $2^u$ bits) with the Mateer-Gao product, times it, and compares the result with the one of gf2x. It is only built if gf2x is found (see [Build instructions](#build-instructions)). It requires AVX2, BMI1, POPCNT and PCLMULQDQ (and VPCLMULQDQ, AVX-512F and AVX-512BW when the build targets them), and exits with code 2 otherwise; it exits with code 0 if all comparisons succeeded, and 1 on a wrong result or invalid options.
 
     product_test --sizes LIST [--optimized] [--gf2x-max N] [--no-degree-test] [--help]
 
@@ -215,7 +184,7 @@ The options are those of `product_test`, except `--gf2x-max` and `--no-degree-te
 
 ### `fft_test`: tests and benchmarks of the DFT algorithms
 
-Tests (against direct evaluation or against other algorithms) and benchmarks the DFT algorithms of the Von zur Gathen - Gerhard family and the Mateer-Gao family, in the truncated and reverse versions: VzGG DFT, its reverse, truncated Mateer-Gao (and the VzGG/Mateer-Gao combination), reverse truncated Mateer-Gao, Taylor decomposition, and DFT inversion. It takes no command line argument: the tests to run, the binary field (the word type, which must be `uint32_t` or `uint64_t`), the sizes and the size of the buffer used by the tests (1 GB by default) are constants at the top of `fft_test.cpp`, and the program must be rebuilt after changing them. If `USE_BOOST` is enabled and `Boost::multiprecision` (https://www.boost.org/doc/libs/1_73_0/libs/multiprecision/doc/html/index.html) is found, Cantor bases and DFT objects can be instantiated for all sizes for which large integers are available from this library; the DFT algorithms are not tested in these large fields and most likely do not work correctly in them (see above). It requires SSE2 and PCLMULQDQ, plus AVX2 and VPCLMULQDQ when the build targets them (with `-march=native`, gcc vectorizes the PCLMULQDQ loops of the generic code with 256-bit `vpclmulqdq`), and exits with code 2 otherwise.
+Tests (against direct evaluation or against other algorithms) and benchmarks the DFT algorithms of the Von zur Gathen - Gerhard family and the Mateer-Gao family, in the truncated and reverse versions: VzGG DFT, its reverse, truncated Mateer-Gao (and the VzGG/Mateer-Gao combination), reverse truncated Mateer-Gao, Taylor decomposition, and DFT inversion. It takes no command line argument: the tests to run, the binary field (the word type, which must be `uint32_t` or `uint64_t`), the sizes and the size of the buffer used by the tests (1 GB by default) are constants at the top of `fft_test.cpp`, and the program must be rebuilt after changing them. If `USE_BOOST` is enabled and `Boost::multiprecision` (https://www.boost.org/doc/libs/1_73_0/libs/multiprecision/doc/html/index.html) is found, Cantor bases and DFT objects can be instantiated for all sizes for which large integers are available from this library; the DFT algorithms are not tested in these large fields and most likely do not work correctly in them (see above). It requires SSE2 and PCLMULQDQ, plus AVX2, VPCLMULQDQ, AVX-512F and AVX-512BW when the build targets them (with `-march=native`, gcc vectorizes the PCLMULQDQ loops of the generic code with 256-bit `vpclmulqdq`), and exits with code 2 otherwise.
 
     fft_test
 

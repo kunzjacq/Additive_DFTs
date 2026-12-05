@@ -161,7 +161,7 @@ a 'pure' implementation).
   to `--gf2x-max` (`gf2x_max_logsize`). Settings:
   `test_in_place_variant`, `test_naive_product`, `benchmark`, `min_time` (2 s, runs are timed
   by batches of at least `batch_min_time` = 1 ms) and `max_runs`. Exit code 0 means all comparisons passed. It requires the CPU flags AVX2, PCLMULQDQ,
-  POPCNT and BMI1, and exits with code 2 otherwise.
+  POPCNT and BMI1 (and VPCLMULQDQ, AVX512F and AVX512BW when the build targets them), and exits with code 2 otherwise.
   - `degree_test` first compares the in-place and out-of-place products of both variants with a naive product for all degrees d1 >= d2 up to 300, with minimal buffers and checking that the bits above the degree of the result are zero. It covers the operands of at most 64 bits and the degrees that are not of the form 2**k - 1.
 - `fft_test.cpp` runs six tests, switchable through `run_tests[]`: VzGG DFT against direct
   evaluation, its reverse, truncated Mateer-Gao (and the VzGG/MG combination), the reverse
@@ -169,18 +169,20 @@ a 'pure' implementation).
   (`uint32_t` or `uint64_t` only, because the mult-representation functions exist for those),
   `allocated_buf_size` (1 GB), `check_correctness`, `benchmark`, `full_mg_tests`,
   `full_dft_test_size_limit` and the `log_sz` list `{20, 24}`. It checks for SSE2 and
-  PCLMULQDQ, plus AVX2 and VPCLMULQDQ when the build targets them.
+  PCLMULQDQ, plus AVX2, VPCLMULQDQ, AVX512F and AVX512BW when the build targets them.
 - `utils.cpp` and `include/utils.h` provide CPUID feature detection (`cpu_features`) and
   printing and comparison helpers. `include/timer.h` is a small timer. `include/base.h` defines
   `restr` and `UNUSED`.
 
 ### Data files
 
-`2026-10-results_in_place.csv` holds the benchmark numbers of the README tables (output of
-`benchmark.sh`: gf2x, plain and optimized times for each size); `2020-10-results_not_in_place.csv`
-and `2021-05-results_in_place.csv` are older results (3900X; a `0` in the gf2x column
-means out of memory). `times.png` and `speed_ratio.png` are the plots the README embeds, drawn from
-the 2026-10 CSV (gf2x, plain and optimized curves).
+`2026-12-results_in_place.csv` holds the benchmark numbers of the README tables (Ryzen 7 9800X3D:
+gf2x times from `benchmark.sh`, plain and optimized times from `product_bench`, each with the AVX2
+and the AVX-512 code paths; an empty gf2x field means not run). `times.png` and `speed_ratio.png`
+are the plots the README embeds, drawn from that CSV by `plot_results.py`. Older results are described in
+`older_results.md`: `2026-10-results_in_place.csv` (5950X, output of `benchmark.sh`) with its plots
+`times_5950x.png` and `speed_ratio_5950x.png`, and `2020-10-results_not_in_place.csv` and
+`2021-05-results_in_place.csv` (3900X; a `0` in the gf2x column means out of memory).
 
 ## Things to know
 
@@ -191,7 +193,11 @@ the 2026-10 CSV (gf2x, plain and optimized curves).
   `-march=native` on Zen 3+ / Ice Lake+), `mg_templates.h` defines `MG_USE_YMM_CLMUL`, and
   `eval_degree1` and `product_batch` use 256-bit `_mm256_clmulepi64_epi128` (two products per
   instruction); `product_test` then also requires the CPU flag VPCLMULQDQ. Otherwise a 128-bit
-  path is used. `eval_degree1_ref` is the original scalar-reduction version (select it with
+  path is used. When the build also defines `__AVX512F__` and `__AVX512BW__` (`-march=native` on
+  Zen 4+), `MG_USE_ZMM_CLMUL` is defined as well, unless `MG_NO_ZMM_CLMUL` is: `eval_degree1_new`
+  (for logstride >= 3), `product_batch` and the row products of the optimized variant (`ring_mul4`,
+  four rows per vector) then use 512-bit `_mm512_clmulepi64_epi128`, and `product_test` and
+  `fft_test` also require AVX-512F and AVX-512BW. `eval_degree1_ref` is the original scalar-reduction version (select it with
   `MG_USE_REF_EVAL_DEGREE1`).
 - **Reduction by table.** In the products, after `a*b` and `hi*minpoly`, the remaining 4-bit
   spill is reduced with a 16-entry `pshufb` table (`mg_lut128`) instead of a third clmul.
@@ -201,10 +207,18 @@ the 2026-10 CSV (gf2x, plain and optimized curves).
 - **Large fields.** Truncated DFT loop indexes are `uint64_t`, so word types beyond 64 bits work
   for Cantor-basis construction but not reliably for DFTs.
 
-## Ideas not implemented: AVX-512
+## AVX-512
 
-None of this is implemented or tested: the development machine (Ryzen 9 5950X, Zen 3) has no
-AVX-512. The notes below come from reading the code and from profiles of the 256-bit version.
+**Implemented** (macro `MG_USE_ZMM_CLMUL`, see "Vector code paths" above): candidate 1 below
+(`eval_degree1_new` and `product_batch`, with the broadcast reduction table and `vpternlogq`,
+helper `mg_reduce_pair512` in `mg_templates.h`) and the row products of candidate 3 (`ring_mul4`,
+`kmul4` and `load_rows4` in `mg_fused.cpp`; `ring_rows` takes four rows at a time when there are
+at least four). Tested on a Ryzen 7 9800X3D (Zen 5): same results as gf2x up to 2**27 bits for both
+variants, `fft_test` passes. Against the 256-bit path, the optimized product is 1.42 to 1.46x faster
+from 2**17 to 2**28 bits, and 1.14 to 1.2x from 2**32 on, where memory bandwidth limits it; the
+plain product gains 1.1 to 1.23x. The other candidates (row kernels, base case, Taylor
+decompositions, `expand` / `contract`) are not implemented. The notes below were written before
+the implementation, from reading the code and from profiles of the 256-bit version.
 
 **Expected gain depends on the CPU.** Zen 4 runs 512-bit instructions as two 256-bit halves, so
 the raw `vpclmulqdq` throughput per bit would stay the same as with ymm; the gain would come from
@@ -245,6 +259,6 @@ current paths (`product_test`'s checks against gf2x and the naive product), and 
 **CPU detection.** `cpu_features` (`utils.cpp`) reads the AVX512F, AVX512BW and AVX512VL flags
 from leaf 7 (EBX bits 16, 30 and 31), like the BMI, AVX2 and VPCLMULQDQ flags (`has_avx512bw` was
 added; before, `has_avx512f` and `has_avx512vl` were wrongly read from the extended leaf
-`0x80000001`). The code that reads them could not be tested on a CPU that has AVX-512. No check
-uses these flags yet. Like for AVX2, support by the operating system (XCR0 through `xgetbv`) is
+`0x80000001`). `product_test` and `fft_test` check AVX512F and AVX512BW when the build targets them; this was
+tested on a Zen 5 CPU. Like for AVX2, support by the operating system (XCR0 through `xgetbv`) is
 not checked.
