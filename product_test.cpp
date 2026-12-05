@@ -449,9 +449,13 @@ int main(int argc, char** argv)
   // the build targets VPCLMULQDQ (see MG_USE_YMM_CLMUL in mg_templates.h)
   cpu_has_required_flags = cpu_has_required_flags && f.has_vpclmul;
 #endif
+#if defined(__VPCLMULQDQ__) && defined(__AVX512F__) && defined(__AVX512BW__) && !defined(MG_NO_ZMM_CLMUL)
+  // the build targets 512-bit VPCLMULQDQ (see MG_USE_ZMM_CLMUL in mg_templates.h)
+  cpu_has_required_flags = cpu_has_required_flags && f.has_avx512f && f.has_avx512bw;
+#endif
   if(!cpu_has_required_flags)
   {
-    cout << "cpu flags required not present (AVX2, PCMULQDQ, POPCNT, BMI1, and VPCLMULQDQ if the build targets it). Exiting" << endl;
+    cout << "cpu flags required not present (AVX2, PCMULQDQ, POPCNT, BMI1, and VPCLMULQDQ and AVX-512F/BW if the build targets them). Exiting" << endl;
     exit(2);
   }
   cout << "Variant: " << (use_optimized_variant ? "optimized" : "plain") << endl;

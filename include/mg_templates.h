@@ -506,6 +506,13 @@ static inline void eval_degree1_ref(const uint64_t val,  uint64_t* restr pu)
 #if defined(__VPCLMULQDQ__) && defined(__AVX2__)
 #define MG_USE_YMM_CLMUL
 #endif
+// If the compiler also targets AVX-512F and AVX-512BW (e.g. -march=native on Zen 4/5, Ice Lake and
+// later), the kernels that use 256-bit carry-less multiplications have 512-bit versions, i.e. four
+// field products per instruction. Define MG_NO_ZMM_CLMUL to keep the 256-bit kernels (for instance
+// to compare both on the same machine with the same compiler options).
+#if defined(MG_USE_YMM_CLMUL) && defined(__AVX512F__) && defined(__AVX512BW__) && !defined(MG_NO_ZMM_CLMUL)
+#define MG_USE_ZMM_CLMUL
+#endif
 // Reduction of the 128-bit product (hi:lo) mod x^64 + x^4 + x^3 + x + 1 (m = 0x1b):
 //   hi*m is 68 bits: low 64 bits h0 and a 4-bit spill h1 (< 16);  result = lo ^ h0 ^ (h1*m)
 //   h1*m depends on a nibble only: 16-entry table, applied with pshufb instead of a 3rd clmul.
@@ -513,6 +520,22 @@ static inline __m128i mg_lut128()
 {
   return _mm_setr_epi8(0, 27, 54, 45, 108, 119, 90, 65, 216, 195, 238, 245, 180, 175, 130, 153);
 }
+
+#ifdef MG_USE_ZMM_CLMUL
+// 512-bit version of the reduction: e and o hold, in each 128-bit lane, two unreduced 128-bit
+// products (e for the even element of the lane, o for the odd one). Returns the reduced products,
+// even elements in the low 64 bits of each lane, odd elements in the high 64 bits, xored with acc.
+// Same computation as the 256-bit kernels; the three-way xor is one vpternlogq.
+static inline __m512i mg_reduce_pair512(__m512i e, __m512i o, __m512i xp, __m512i lut, __m512i acc)
+{
+  const __m512i xe = _mm512_clmulepi64_epi128(e, xp, 0x01); // hi(e) * m: 68 bits
+  const __m512i xo = _mm512_clmulepi64_epi128(o, xp, 0x01);
+  e = _mm512_xor_si512(e, xe);
+  o = _mm512_xor_si512(o, xo);
+  return _mm512_ternarylogic_epi64(acc, _mm512_unpacklo_epi64(e, o),
+      _mm512_unpackhi_epi64(_mm512_shuffle_epi8(lut, xe), _mm512_shuffle_epi8(lut, xo)), 0x96);
+}
+#endif
 
 template<bool reverse, int logstride>
 static inline void eval_degree1_new(const uint64_t val, uint64_t* restr pu)
@@ -562,7 +585,47 @@ static inline void eval_degree1_new(const uint64_t val, uint64_t* restr pu)
   {
     constexpr uint64_t stride = 1uLL << logstride;
     uint64_t* restr q = p + stride;
+#ifdef MG_USE_ZMM_CLMUL
+    if constexpr(logstride >= 3)
+    {
+      // 8 elements per 512-bit vector, 2 vectors per iteration when the stride allows it
+      const __m512i xv   = _mm512_set1_epi64((long long) val);
+      const __m512i xp   = _mm512_set1_epi64((long long) minpoly);
+      const __m512i lut4 = _mm512_broadcast_i32x4(lut);
+      constexpr int U = (logstride >= 4) ? 2 : 1;
+      for(uint64_t i = 0; i < stride; i += 8 * U)
+      {
+        __m512i P[U], Q[U];
+        for(int u = 0; u < U; u++)
+        {
+          P[u] = _mm512_loadu_si512((const void*)(p + 8*u));
+          Q[u] = _mm512_loadu_si512((const void*)(q + 8*u));
+          if constexpr(reverse)
+          {
+            Q[u] = _mm512_xor_si512(Q[u], P[u]);
+            _mm512_storeu_si512((void*)(q + 8*u), Q[u]);
+          }
+        }
+        for(int u = 0; u < U; u++)
+        {
+          const __m512i e = _mm512_clmulepi64_epi128(xv, Q[u], 0x00);
+          const __m512i o = _mm512_clmulepi64_epi128(xv, Q[u], 0x10);
+          P[u] = mg_reduce_pair512(e, o, xp, lut4, P[u]);
+          _mm512_storeu_si512((void*)(p + 8*u), P[u]);
+          if constexpr(!reverse)
+          {
+            Q[u] = _mm512_xor_si512(Q[u], P[u]);
+            _mm512_storeu_si512((void*)(q + 8*u), Q[u]);
+          }
+        }
+        p += 8 * U;
+        q += 8 * U;
+      }
+    }
+    else
+#endif
 #ifdef MG_USE_YMM_CLMUL
+    {
     const __m256i xa2  = _mm256_broadcastsi128_si256(xa);
     const __m256i lut2 = _mm256_broadcastsi128_si256(lut);
     constexpr int U = (logstride >= 3) ? 2 : 1; // 256-bit vectors (4 elements each) per iteration
@@ -599,6 +662,7 @@ static inline void eval_degree1_new(const uint64_t val, uint64_t* restr pu)
       }
       p += 4 * U;
       q += 4 * U;
+    }
     }
 #else
     for(uint64_t i = 0; i < stride; i += 4)

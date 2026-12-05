@@ -79,6 +79,10 @@ int main(int UNUSED(argc), char** UNUSED(argv))
   // the compiler vectorizes the PCLMULQDQ loops of mateer_gao.h with VPCLMULQDQ
   cpu_has_required_flags = cpu_has_required_flags && f.has_vpclmul;
 #endif
+#if defined(__VPCLMULQDQ__) && defined(__AVX512F__) && defined(__AVX512BW__) && !defined(MG_NO_ZMM_CLMUL)
+  // the build targets 512-bit VPCLMULQDQ (see MG_USE_ZMM_CLMUL in mg_templates.h)
+  cpu_has_required_flags = cpu_has_required_flags && f.has_avx512f && f.has_avx512bw;
+#endif
   if(!cpu_has_required_flags)
   {
     cout << "cpu flags required not present (SSE2, PCMULQDQ, and AVX2 and VPCLMULQDQ if the build targets them). Exiting" << endl;

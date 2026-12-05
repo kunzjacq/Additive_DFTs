@@ -198,6 +198,25 @@ static void product_batch(uint64_t* restr a_ptru, uint64_t* restr b_ptru, unsign
 
   assert(logsize >= 2);
   const uint64_t sz = 1uLL << (logsize - 2);
+#ifdef MG_USE_ZMM_CLMUL
+  // 8 products per iteration, 2 per 128-bit lane; same reduction as eval_degree1_new
+  if(logsize >= 3)
+  {
+    const __m512i xp  = _mm512_set1_epi64(0x1b);
+    const __m512i lut = _mm512_broadcast_i32x4(mg_lut128());
+    const __m512i zero = _mm512_setzero_si512();
+    const uint64_t n8 = 1uLL << (logsize - 3);
+    for(uint64_t i = 0; i < n8; i++)
+    {
+      const __m512i xa = _mm512_loadu_si512((const void*)(a_ptru + 8 * i));
+      const __m512i xb = _mm512_loadu_si512((const void*)(b_ptru + 8 * i));
+      const __m512i e  = _mm512_clmulepi64_epi128(xa, xb, 0x00);
+      const __m512i o  = _mm512_clmulepi64_epi128(xa, xb, 0x11);
+      _mm512_storeu_si512((void*)(a_ptru + 8 * i), mg_reduce_pair512(e, o, xp, lut, zero));
+    }
+    return;
+  }
+#endif
 #ifdef MG_USE_YMM_CLMUL
   // 4 products per iteration, 2 per 128-bit lane; same reduction as eval_degree1_new
   {

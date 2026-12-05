@@ -174,6 +174,25 @@ static void product_batch(uint64_t* restr a_ptru, uint64_t* restr b_ptru, unsign
 
   assert(logsize >= 2);
   const uint64_t sz = 1uLL << (logsize - 2);
+#ifdef MG_USE_ZMM_CLMUL
+  // 8 products per iteration, 2 per 128-bit lane; same reduction as eval_degree1_new
+  if(logsize >= 3)
+  {
+    const __m512i xp  = _mm512_set1_epi64(0x1b);
+    const __m512i lut = _mm512_broadcast_i32x4(mg_lut128());
+    const __m512i zero = _mm512_setzero_si512();
+    const uint64_t n8 = 1uLL << (logsize - 3);
+    for(uint64_t i = 0; i < n8; i++)
+    {
+      const __m512i xa = _mm512_loadu_si512((const void*)(a_ptru + 8 * i));
+      const __m512i xb = _mm512_loadu_si512((const void*)(b_ptru + 8 * i));
+      const __m512i e  = _mm512_clmulepi64_epi128(xa, xb, 0x00);
+      const __m512i o  = _mm512_clmulepi64_epi128(xa, xb, 0x11);
+      _mm512_storeu_si512((void*)(a_ptru + 8 * i), mg_reduce_pair512(e, o, xp, lut, zero));
+    }
+    return;
+  }
+#endif
 #ifdef MG_USE_YMM_CLMUL
   // 4 products per iteration, 2 per 128-bit lane; same reduction as eval_degree1_new
   {
@@ -510,6 +529,92 @@ template<int R, int K> static inline void ring_mul2(
 }
 #endif
 
+#ifdef MG_USE_ZMM_CLMUL
+// same for four rows at once: lane j of each 512-bit vector is for row j (same 'SoA' layout as ring_mul2).
+static inline __m512i cl4(__m512i a, __m512i b) {return _mm512_clmulepi64_epi128(a, b, 0x00);}
+
+template<int N, int K> static inline void kmul4(const __m512i* a, const __m512i* b, __m512i* out)
+{
+  if constexpr(N == 1) out[0] = cl4(a[0], b[0]);
+  else if constexpr(N <= K)
+  {
+    for(int i = 0; i < 2 * N - 1; i++) out[i] = _mm512_setzero_si512();
+    for(int i = 0; i < N; i++)
+      for(int j = 0; j < N; j++) out[i + j] = _mm512_xor_si512(out[i + j], cl4(a[i], b[j]));
+  }
+  else
+  {
+    constexpr int h = N / 2;
+    __m512i as[h], bs[h], p0[2 * h - 1], p2[2 * h - 1], pm[2 * h - 1];
+    kmul4<h, K>(a, b, p0);
+    kmul4<h, K>(a + h, b + h, p2);
+    for(int i = 0; i < h; i++)
+    {
+      as[i] = _mm512_xor_si512(a[i], a[i + h]);
+      bs[i] = _mm512_xor_si512(b[i], b[i + h]);
+    }
+    kmul4<h, K>(as, bs, pm);
+    for(int i = 0; i < 2 * N - 1; i++) out[i] = _mm512_setzero_si512();
+    for(int i = 0; i < 2 * h - 1; i++)
+    {
+      out[i]         = _mm512_xor_si512(out[i], p0[i]);
+      out[i + 2 * h] = _mm512_xor_si512(out[i + 2 * h], p2[i]);
+      out[i + h]     = _mm512_ternarylogic_epi64(out[i + h], pm[i], _mm512_xor_si512(p0[i], p2[i]), 0x96);
+    }
+  }
+}
+
+template<int R> static inline void load_rows4(const uint64_t* r0, const uint64_t* r1,
+                                              const uint64_t* r2, const uint64_t* r3, __m512i* x)
+{
+  for(int i = 0; i < R; i += 2)
+  {
+    __m512i v = _mm512_castsi128_si512(_mm_loadu_si128((const __m128i*)(r0 + i)));
+    v = _mm512_inserti32x4(v, _mm_loadu_si128((const __m128i*)(r1 + i)), 1);
+    v = _mm512_inserti32x4(v, _mm_loadu_si128((const __m128i*)(r2 + i)), 2);
+    v = _mm512_inserti32x4(v, _mm_loadu_si128((const __m128i*)(r3 + i)), 3);
+    x[i]     = v;
+    x[i + 1] = _mm512_bsrli_epi128(v, 8);
+  }
+}
+
+// out_j <- a_j * b_j mod (x**R + x + c_j), j < 4, rows of R words starting at a, b, out (row j at
+// offset j * R). Outputs can be equal to inputs.
+template<int R, int K> static inline void ring_mul4(const uint64_t* a, const uint64_t* b, uint64_t* out,
+                                                    uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3)
+{
+  __m512i x[R], y[R], p[2 * R - 1];
+  load_rows4<R>(a, a + R, a + 2 * R, a + 3 * R, x);
+  load_rows4<R>(b, b + R, b + 2 * R, b + 3 * R, y);
+  kmul4<R, K>(x, y, p);
+  const __m512i xp = _mm512_set1_epi64(0x1b);
+  const __m512i lut = _mm512_broadcast_i32x4(mg_lut128());
+  const __m512i zero = _mm512_setzero_si512();
+  const __m512i cv = _mm512_set_epi64((long long) c3, (long long) c3, (long long) c2, (long long) c2,
+                                      (long long) c1, (long long) c1, (long long) c0, (long long) c0);
+  __m512i t[2 * R];
+  for(int m = R; m < 2 * R - 1; m += 2)
+  {
+    __m512i rv = mg_reduce_pair512(p[m], (m + 1 < 2 * R - 1) ? p[m + 1] : zero, xp, lut, zero);
+    t[m]     = _mm512_clmulepi64_epi128(rv, cv, 0x00);
+    t[m + 1] = _mm512_clmulepi64_epi128(rv, cv, 0x01);
+  }
+  for(int k = 0; k < R; k += 2)
+  {
+    __m512i s0 = p[k], s1 = p[k + 1];
+    if(k >= 1)     s0 = _mm512_xor_si512(s0, p[k + R - 1]);
+    s1 = _mm512_xor_si512(s1, p[k + R]);
+    if(k <= R - 2) s0 = _mm512_xor_si512(s0, t[k + R]);
+    if(k + 1 <= R - 2) s1 = _mm512_xor_si512(s1, t[k + 1 + R]);
+    const __m512i r = mg_reduce_pair512(s0, s1, xp, lut, zero);
+    _mm_storeu_si128((__m128i*)(out + k),         _mm512_castsi512_si128(r));
+    _mm_storeu_si128((__m128i*)(out + R + k),     _mm512_extracti32x4_epi32(r, 1));
+    _mm_storeu_si128((__m128i*)(out + 2 * R + k), _mm512_extracti32x4_epi32(r, 2));
+    _mm_storeu_si128((__m128i*)(out + 3 * R + k), _mm512_extracti32x4_epi32(r, 3));
+  }
+}
+#endif
+
 // Karatsuba/schoolbook switch-over (in number of coefficients), found by experiment
 static constexpr int kt_ring4  = 1;
 static constexpr int kt_ring16 = 4;
@@ -526,6 +631,22 @@ template<int R, int K> static void ring_rows(uint64_t* a, const uint64_t* b, uns
 {
   constexpr unsigned int lr = (R == 4) ? 2 : 4;
   const uint64_t nrows = 1uLL << (logsize - lr);
+#ifdef MG_USE_ZMM_CLMUL
+  if(nrows >= 4)
+  {
+    for(uint64_t q = 0; q < nrows; q += 4)
+    {
+      // c_{k+1} = c_k ^ cumulative[popcount(k ^ (k + 1))]; q is a multiple of 4
+      const uint64_t c0 = c;
+      const uint64_t c1 = c0 ^ beta_over_mult_cumulative[1];
+      const uint64_t c2 = c1 ^ beta_over_mult_cumulative[_mm_popcnt_u64((q + 1) ^ (q + 2))];
+      const uint64_t c3 = c2 ^ beta_over_mult_cumulative[1];
+      ring_mul4<R, K>(a + R * q, b + R * q, a + R * q, c0, c1, c2, c3);
+      c = c3 ^ beta_over_mult_cumulative[_mm_popcnt_u64((q + 3) ^ (q + 4))];
+    }
+    return;
+  }
+#endif
   for(uint64_t q = 0; q < nrows; q += 2)
   {
     // q is even: c_{q+1} = c_q ^ beta_0 (beta image of 1), then c_{q+2} = c_{q+1} ^ cumulative[h]
