@@ -179,8 +179,9 @@ a 'pure' implementation).
 `2026-12-results_in_place.csv` holds the benchmark numbers of the README tables (Ryzen 7 9800X3D:
 gf2x times from `benchmark.sh`, plain and optimized times from `product_bench`, each with the AVX2
 and the AVX-512 code paths; an empty gf2x field means not run). `times.png` and `speed_ratio.png`
-are the plots the README embeds, drawn from that CSV by `plot_results.py`. Older results are described in
-`older_results.md`: `2026-10-results_in_place.csv` (5950X, output of `benchmark.sh`) with its plots
+are the plots the README embeds, drawn from that CSV by `plot_results.py` (gf2x and the optimized
+variant only). The plain variant times of that CSV and older results are described in
+`other_benchmarks.md`: `2026-10-results_in_place.csv` (5950X, output of `benchmark.sh`) with its plots
 `times_5950x.png` and `speed_ratio_5950x.png`, and `2020-10-results_not_in_place.csv` and
 `2021-05-results_in_place.csv` (3900X; a `0` in the gf2x column means out of memory).
 
