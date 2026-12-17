@@ -36,60 +36,63 @@ Each variant is available in an in-place and in an out-of-place version. The in-
 - **Base case.** For small products (operands of at most $2^{15}$ bits, i.e. 512 64-bit words, so results of up to $2^{16}$ bits), the DFT is not used at all: the product is computed directly by Karatsuba on carry-less 64x64-bit products (one `pclmulqdq` for operands of at most 64 bits, three for 128 bits, and so on). The operands are processed as arrays of 128-bit digits (2 words) kept in vector registers, which makes the additions and the reassembly of the result cheap; this is the organization of the hand-crafted small products of gf2x. This is faster than the DFT-based product up to $2^{16}$ bits (about 1.15 times faster at $2^{16}$, and more than 10 times faster at $2^{8}$, compared to the DFT-based product of the optimized variant), and slower above (1.2 times at $2^{17}$). This crossover was set by experiment (macro `MG_FUSED_BASE_LOGN` in `mg_fused.cpp`; `MG_FUSED_BASE_LOGN=-1` disables the base case).
 - **Taylor decompositions.** The optimized variant also uses faster Taylor decompositions (`include/mg_taylor_opt.h`): two levels of the recursion are merged into one step, and the decomposition of rows of 8 and 16 words is done in AVX2 registers. They are worth 3 to 6% of the time of a product at sizes of $2^{18}$ bits and more (where the DFT is used), and give the same results as the original functions. The plain variant still uses the original ones. See [taylor_merge.md](taylor_merge.md).
 
-The optimized variant (both built for AVX-512, on a 9800X3D) is 12 to 19 times faster than the plain one up to $2^{10}$ bits, 3 to 13 times faster from $2^{11}$ to $2^{15}$, 2 times faster at $2^{16}$, and the difference then decreases: 1.8 to 2 times at $2^{17}$ to $2^{20}$, 1.5 to 1.8 times at $2^{21}$ to $2^{28}$, 1.3 to 1.4 times at $2^{29}$ to $2^{32}$, and 1.2 to 1.26 times from $2^{33}$ on. See [other_benchmarks.md](other_benchmarks.md#plain-variant-on-the-amd-ryzen-7-9800x3d-december-2026) for the times of the plain variant.
+The optimized variant (both built for AVX-512, on a 9800X3D with 64GB of RAM at 6400 MT/s) is 12 to 19 times faster than the plain one up to $2^{10}$ bits, 3 to 13 times faster from $2^{11}$ to $2^{15}$, 2 times faster at $2^{16}$, and the difference then decreases: 1.8 to 2 times at $2^{17}$ to $2^{20}$, 1.5 to 1.8 times at $2^{21}$ to $2^{28}$, 1.3 to 1.4 times at $2^{29}$ to $2^{32}$, and 1.2 to 1.26 times from $2^{33}$ on. See [other_benchmarks.md](other_benchmarks.md#plain-variant-on-the-amd-ryzen-7-9800x3d-december-2026) for the times of the plain variant.
 
 **Limitations and origin of the base case.** All the timings in this document are for polynomials of degree $2^{u-1} - 1$, i.e. for sizes that are powers of 2. Unlike `gf2x`, the implementation (both variants) is not optimized for other sizes: the size of the DFTs, and the size of the operands in the base case, are rounded up to a power of 2, so that the time of a product only increases in steps, at the powers of 2, and the product of two polynomials of a size just above a power of 2 takes about as long as a product of the next power of 2. `gf2x` on the other hand has code specialized for many sizes (1 to 9 words, then a choice of Toom-Cook variants for each size), and its time increases more smoothly. The organization of the base case (Karatsuba on 128-bit digits kept in vector registers) was inspired by the hand-crafted small products of `gf2x`.
 
 #### Product computation time results
 
-Experiments on a PC with an AMD Ryzen 7 9800X3D CPU (Zen 5, 8 cores, full-width AVX-512) and 64GB of DDR5 RAM at 6400 MT/s, with gf2x 1.3, are summarized below. Results are for the in-place product variant. The code was compiled with gcc 13.3 using `-march=native`, which enables the 512-bit `vpclmulqdq` code path on this CPU (see [CPU requirements](#cpu-requirements)); the times labelled AVX2 come from the same code built with `-DMG_NO_ZMM_CLMUL`, which selects the 256-bit path instead. The raw numbers are in `2026-12-results_in_place.csv`. The gf2x times come from a run of the script `benchmark.sh`, in which the results of the plain variant were checked against gf2x at every size up to $2^{35}$, and those of the optimized variant up to $2^{25}$. The Mateer-Gao times come from runs of `product_bench` (one run for each variant and code path), which does not check the results; the results of the AVX-512 build were checked against gf2x separately with `product_test`, for both variants at every size up to $2^{27}$. Each time is an average over repeated runs, which are timed in batches (a batch lasts at least 1 ms, and runs are repeated until 2 s have elapsed; for the largest sizes, this means a single run), as reading the clock takes about 25 ns, which is not negligible for the smallest sizes. gf2x was not run for $u = 36$ and $37$ (not enough memory); the in-place product of size $2^{36}$ needs 28 GiB and that of size $2^{37}$ needs 56 GiB (see the memory requirements below), which is close to the 64GB available. The times of the plain variant on this machine, and results on earlier machines (AMD Ryzen 9 5950X in 2026, AMD Ryzen 9 3900X in 2021), are in [other_benchmarks.md](other_benchmarks.md).
+Experiments on a PC with an AMD Ryzen 7 9800X3D CPU (Zen 5, 8 cores, full-width AVX-512) and 128GB of DDR5 RAM (four 32GB modules from two different kits) at 4600 MT/s, with gf2x 1.3, are summarized below. 4600 MT/s is the fastest speed at which the four modules passed a memory test: at 5000 and 4800 MT/s, memtest86+ found errors, and gf2x, which checks its large products, failed its check at $2^{29}$ and $2^{36}$. Results are for the in-place product variant. The code, at commit 65d4dba, was compiled with gcc 13.3 using `-march=native`, which enables the 512-bit `vpclmulqdq` code path on this CPU (see [CPU requirements](#cpu-requirements)). The raw numbers are in `2026-12-results_in_place_128GB_4600.csv`. All the times come from runs of `product_test` with the optimized variant, which timed gf2x and checked the result of the optimized variant against it at every size up to $2^{36}$. Each time is an average over repeated runs, which are timed in batches (a batch lasts at least 1 ms, and runs are repeated until 2 s have elapsed; for the largest sizes, this means a single run), as reading the clock takes about 25 ns, which is not negligible for the smallest sizes. gf2x was not run at $2^{37}$ and $2^{38}$: from its memory use at $2^{36}$ (less than 72GB), it would need more than the 128GB available at $2^{37}$. The in-place product of the optimized variant needs 56 GiB at $2^{37}$ and 112 GiB at $2^{38}$ (see the memory requirements below), the largest size that fits in 128GB. The times of the optimized variant with the AVX2 code path, those of the plain variant, and results on earlier machines (the same 9800X3D with 64GB of RAM at 6400 MT/s, AMD Ryzen 9 5950X in 2026, AMD Ryzen 9 3900X in 2021), are in [other_benchmarks.md](other_benchmarks.md).
 
-|Output log2 size|gf2x (sec.)|optimized Mateer-Gao, AVX2 (sec.)|optimized Mateer-Gao, AVX-512 (sec.)|AVX-512 speedup (AVX2 time / AVX-512 time)|speed ratio (gf2x time / optimized AVX-512 time)|
-|:----:|:----:|:----:|:----:|:----:|:----:|
-|8| 4.481e-09| 4.663e-09| 4.513e-09| 1.03| 0.99|
-|9| 7.051e-09| 1.168e-08| 1.169e-08| 1.00| 0.60|
-|10| 1.526e-08| 2.202e-08| 2.2e-08| 1.00| 0.69|
-|11| 6.508e-08| 4.733e-08| 4.71e-08| 1.00| 1.38|
-|12| 1.993e-07| 1.507e-07| 1.489e-07| 1.01| 1.34|
-|13| 5.612e-07| 4.443e-07| 4.444e-07| 1.00| 1.26|
-|14| 1.727e-06| 1.344e-06| 1.344e-06| 1.00| 1.28|
-|15| 5.506e-06| 4.074e-06| 4.073e-06| 1.00| 1.35|
-|16| 1.592e-05| 1.228e-05| 1.228e-05| 1.00| 1.30|
-|17| 4.671e-05| 3.673e-05| 2.584e-05| 1.42| 1.81|
-|18| 0.0001276| 7.996e-05| 5.587e-05| 1.43| 2.28|
-|19| 0.0003594| 0.0001728| 0.0001199| 1.44| 3.00|
-|20| 0.0009074| 0.0003725| 0.0002557| 1.46| 3.55|
-|21| 0.002256| 0.0008025| 0.0005496| 1.46| 4.10|
-|22| 0.004549| 0.00172| 0.001177| 1.46| 3.87|
-|23| 0.01026| 0.003716| 0.002554| 1.46| 4.02|
-|24| 0.02471| 0.007868| 0.005403| 1.46| 4.57|
-|25| 0.05034| 0.0167| 0.01147| 1.46| 4.39|
-|26| 0.1224| 0.03536| 0.02433| 1.45| 5.03|
-|27| 0.2496| 0.0745| 0.05129| 1.45| 4.87|
-|28| 0.6028| 0.1638| 0.1154| 1.42| 5.22|
-|29| 1.611| 0.3704| 0.277| 1.34| 5.81|
-|30| 2.512| 0.8471| 0.6764| 1.25| 3.71|
-|31| 6.556| 1.838| 1.499| 1.23| 4.37|
-|32| 14.85| 4.089| 3.418| 1.20| 4.34|
-|33| 58.86| 8.851| 7.537| 1.17| 7.81|
-|34| 91.04| 19.1| 16.31| 1.17| 5.58|
-|35| 388.2| 41.11| 35.58| 1.16| 10.91|
-|36| not enough memory| 89.37| 77.89| 1.15| -|
-|37| not enough memory| 194.9| 170.9| 1.14| -|
+|Output log2 size|gf2x (sec.)|optimized Mateer-Gao, AVX-512 (sec.)|speed ratio (gf2x time / optimized time)|
+|:----:|:----:|:----:|:----:|
+|8| 4.534e-09| 4.525e-09| 1.00|
+|9| 7.276e-09| 1.213e-08| 0.60|
+|10| 1.572e-08| 2.203e-08| 0.71|
+|11| 6.477e-08| 4.744e-08| 1.37|
+|12| 2.14e-07| 1.501e-07| 1.43|
+|13| 6.068e-07| 4.468e-07| 1.36|
+|14| 1.783e-06| 1.353e-06| 1.32|
+|15| 5.563e-06| 4.092e-06| 1.36|
+|16| 1.62e-05| 1.235e-05| 1.31|
+|17| 4.722e-05| 2.525e-05| 1.87|
+|18| 0.0001303| 5.486e-05| 2.38|
+|19| 0.0003646| 0.0001176| 3.10|
+|20| 0.0009649| 0.0002531| 3.81|
+|21| 0.002288| 0.0005439| 4.21|
+|22| 0.004613| 0.001173| 3.93|
+|23| 0.01034| 0.002541| 4.07|
+|24| 0.02504| 0.005379| 4.65|
+|25| 0.05054| 0.01146| 4.41|
+|26| 0.1235| 0.02428| 5.08|
+|27| 0.2521| 0.05126| 4.92|
+|28| 0.6036| 0.1156| 5.22|
+|29| 1.721| 0.2807| 6.13|
+|30| 2.681| 0.6964| 3.85|
+|31| 7.086| 1.562| 4.54|
+|32| 15.86| 3.473| 4.57|
+|33| 59.89| 7.678| 7.80|
+|34| 95.98| 17.01| 5.64|
+|35| 396.4| 37.36| 10.61|
+|36| 630.7| 81.03| 7.78|
+|37| not run| 182.7| -|
+|38| not run| 396.4| -|
 
 ![Execution times](times.png)
 
 ![Speed ratio](speed_ratio.png)
 
-The graphs show the optimized variant with the AVX-512 (red) and AVX2 (orange) code paths. The optimized variant is as fast as gf2x at $2^{8}$ bits and 1.4 to 1.7 times slower at $2^{9}$ and $2^{10}$, where gf2x uses hand-crafted code for each size. It is faster than gf2x from $2^{11}$ on: 1.3 to 1.4 times faster up to $2^{16}$, then 1.8 times at $2^{17}$, 2.3 times at $2^{18}$ and 3 to 3.6 times at $2^{19}$ and $2^{20}$; from $2^{21}$ to $2^{35}$ it is 3.7 to 11 times faster. The gf2x times are irregular for large sizes (the ratio is 3.71 at $2^{30}$ and 7.81 at $2^{33}$, for instance); the Mateer-Gao times, on the other hand, grow regularly, by a factor of 2.1 to 2.4 each time the size doubles. The product of size $2^{37}$ takes 171 s.
+The optimized variant is as fast as gf2x at $2^{8}$ bits and 1.4 to 1.7 times slower at $2^{9}$ and $2^{10}$, where gf2x uses hand-crafted code for each size. It is faster than gf2x from $2^{11}$ on: 1.3 to 1.4 times faster up to $2^{16}$, then 1.9 times at $2^{17}$, 2.4 times at $2^{18}$ and 3.1 to 3.8 times at $2^{19}$ and $2^{20}$; from $2^{21}$ to $2^{36}$ it is 3.85 to 10.6 times faster. The gf2x times are irregular for large sizes (the ratio is 3.85 at $2^{30}$ and 10.61 at $2^{35}$, for instance); the Mateer-Gao times, on the other hand, grow regularly from $2^{17}$ on, by a factor of 2.05 to 2.5 each time the size doubles. The product of size $2^{36}$ takes 81 s (631 s with gf2x), and that of size $2^{38}$, i.e. of two polynomials of degree $2^{37}-1$, takes 396 s.
 
-**AVX-512.** Up to $2^{16}$ bits, the optimized variant uses its base case, which has no 512-bit code: both builds have the same times. From $2^{17}$ to $2^{28}$ the 512-bit code makes the optimized variant 1.42 to 1.46 times faster. The gain then decreases with the size, to 1.2 at $2^{32}$ and 1.14 at $2^{37}$: at these sizes a growing part of the time is spent moving data between the memory and the CPU, which wider vectors do not speed up (the memory bandwidth of this CPU is about 64 GB/s for reads, limited by the link between its single core chiplet and the memory controller).
+**Memory speed.** Compared with the same machine with 64GB of RAM (two modules) at 6400 MT/s (see [other_benchmarks.md](other_benchmarks.md#optimized-variant-on-the-amd-ryzen-7-9800x3d-with-64gb-of-ram-at-6400-mts-december-2026)), the optimized variant has the same times, within 2% (4% at $2^{9}$), up to $2^{28}$, where the data mostly stays in the caches; above, the lower memory speed makes it 1 to 7% slower. gf2x is up to 8% slower, at all sizes.
+
+**AVX-512.** The 512-bit code path makes the optimized variant 1.42 to 1.46 times faster than the 256-bit (AVX2) one from $2^{17}$ to $2^{28}$; the gain decreases with the size above, to 1.14 at $2^{37}$, as a growing part of the time is spent moving data between the memory and the CPU, which wider vectors do not speed up. Up to $2^{16}$, the base case has no 512-bit code, and both code paths have the same times. These figures were measured with 64GB of RAM at 6400 MT/s (see [other_benchmarks.md](other_benchmarks.md#optimized-variant-on-the-amd-ryzen-7-9800x3d-with-64gb-of-ram-at-6400-mts-december-2026)).
 
 ### Plain variant
 
 Main files: `libfft/mg.cpp`, `include/mg.h`.
 
-It is a direct implementation of the Mateer-Gao DFT, kept as a reference, as it is closer to the description of the algorithm (see [code_guide.md](code_guide.md)). Its memory requirements are the same as those of the optimized variant. Its times on the 9800X3D, with the AVX2 and AVX-512 code paths, are compared to those of the optimized variant in [other_benchmarks.md](other_benchmarks.md#plain-variant-on-the-amd-ryzen-7-9800x3d-december-2026).
+It is a direct implementation of the Mateer-Gao DFT, kept as a reference, as it is closer to the description of the algorithm (see [code_guide.md](code_guide.md)). Its memory requirements are the same as those of the optimized variant. Its times on the 9800X3D (with 64GB of RAM at 6400 MT/s), with the AVX2 and AVX-512 code paths, are compared to those of the optimized variant in [other_benchmarks.md](other_benchmarks.md#plain-variant-on-the-amd-ryzen-7-9800x3d-december-2026).
 
 ### Memory requirements
 
@@ -115,7 +118,7 @@ For $u = 37$, i.e. a product of two polynomials of degree $2^{36}-1$, each input
 
 ### CPU requirements
 
-The polynomial product code uses a fast implementation of multiplication in $\mathrm{GF}(2^{64})$, which is implemented multiple ways in the source, using PCLMULQDQ, POPCNT and SSE intrinsics. The 256-bit `vpclmulqdq` code path is used when the build targets VPCLMULQDQ (see `MG_USE_YMM_CLMUL` in `include/mg_templates.h`), and the 512-bit one when it also targets AVX-512F and AVX-512BW (`MG_USE_ZMM_CLMUL`; it is used for the evaluation of degree 1 polynomials in the DFT, the pointwise products and the row products of the optimized variant). Building with `-DMG_NO_ZMM_CLMUL` selects the 256-bit path on a CPU with AVX-512. On the 9800X3D (Zen 5), the 512-bit path makes the optimized product 1.14 to 1.46 times faster than the 256-bit one for sizes of $2^{17}$ bits and more (see the results above). It has not been tried on Zen 4, which executes 512-bit instructions as two 256-bit halves, nor on Intel CPUs; the programs check at startup that the CPU supports the instruction sets the build targets (see [Programs](#programs)).
+The polynomial product code uses a fast implementation of multiplication in $\mathrm{GF}(2^{64})$, which is implemented multiple ways in the source, using PCLMULQDQ, POPCNT and SSE intrinsics. The 256-bit `vpclmulqdq` code path is used when the build targets VPCLMULQDQ (see `MG_USE_YMM_CLMUL` in `include/mg_templates.h`), and the 512-bit one when it also targets AVX-512F and AVX-512BW (`MG_USE_ZMM_CLMUL`; it is used for the evaluation of degree 1 polynomials in the DFT, the pointwise products and the row products of the optimized variant). Building with `-DMG_NO_ZMM_CLMUL` selects the 256-bit path on a CPU with AVX-512. On the 9800X3D (Zen 5), the 512-bit path makes the optimized product 1.14 to 1.46 times faster than the 256-bit one for sizes of $2^{17}$ bits and more (see [other_benchmarks.md](other_benchmarks.md#optimized-variant-on-the-amd-ryzen-7-9800x3d-with-64gb-of-ram-at-6400-mts-december-2026)). It has not been tried on Zen 4, which executes 512-bit instructions as two 256-bit halves, nor on Intel CPUs; the programs check at startup that the CPU supports the instruction sets the build targets (see [Programs](#programs)).
 
 ## Cantor bases for large field sizes
 
@@ -168,7 +171,7 @@ Builds `product_test` (or `product_bench` if gf2x is not found) in a separate bu
     ./benchmark.sh [-s MIN] [-m MAX] [-g GF2X_MAX] [-o OUT] [-b BUILD_DIR] [-y]
 
 * `-s MIN`, `-m MAX`: smallest size (default 8) and largest size (default: the largest that fits in the available RAM, at most 37).
-* `-g GF2X_MAX`: largest size at which gf2x is timed (default 35; gf2x could not be run above 35 with 64GB of RAM). The optimized variant is compared with gf2x only up to size 25, to check its results.
+* `-g GF2X_MAX`: largest size at which gf2x is timed (default 35; gf2x could not be run above 35 with 64GB of RAM, and above 36 with 128GB). The optimized variant is compared with gf2x only up to size 25, to check its results.
 * `-o OUT`: results directory (default `bench-results/<date>`): `plain.log`, `optimized.log`, `results.csv` and `info.txt` (machine description).
 * `-b BUILD_DIR`: build directory (default `build-bench`).
 * `-y`: do not ask for confirmation.

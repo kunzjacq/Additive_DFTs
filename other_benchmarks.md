@@ -1,10 +1,49 @@
 # Other benchmark results
 
-The main results, for the optimized variant on an AMD Ryzen 7 9800X3D, are in the [README](README.md#product-computation-time-results). This file gives the times of the plain variant on the same machine, and the results obtained on earlier machines. All of them are for products whose result has $2^u$ bits (polynomials of degree $2^{u-1} - 1$), in-place variant.
+The main results, for the optimized variant on an AMD Ryzen 7 9800X3D with 128GB of RAM at 4600 MT/s, are in the [README](README.md#product-computation-time-results). This file gives the results obtained on the same machine with 64GB of RAM at 6400 MT/s (optimized variant with the AVX2 and AVX-512 code paths, and plain variant), and on earlier machines. All of them are for products whose result has $2^u$ bits (polynomials of degree $2^{u-1} - 1$), in-place variant.
+
+## Optimized variant on the AMD Ryzen 7 9800X3D with 64GB of RAM at 6400 MT/s (December 2026)
+
+Before its RAM was extended to 128GB (four modules, at 4600 MT/s, see the [README](README.md#product-computation-time-results)), the 9800X3D had 64GB of DDR5 RAM (two modules) at 6400 MT/s. With that memory, the optimized variant was timed with the 512-bit `vpclmulqdq` code path (built with `-march=native`) and with the 256-bit one (labelled AVX2: the same code built with `-DMG_NO_ZMM_CLMUL`), with gf2x 1.3 and gcc 13.3, at commit 2075109. The raw numbers are in `2026-12-results_in_place.csv`. The gf2x times come from a run of the script `benchmark.sh`, in which the results of the plain variant were checked against gf2x at every size up to $2^{35}$, and those of the optimized variant up to $2^{25}$. The Mateer-Gao times come from runs of `product_bench` (one run for each variant and code path), which does not check the results; the results of the AVX-512 build were checked against gf2x separately with `product_test`, for both variants at every size up to $2^{27}$. gf2x was not run for $u = 36$ and $37$ (not enough memory).
+
+|Output log2 size|gf2x (sec.)|optimized Mateer-Gao, AVX2 (sec.)|optimized Mateer-Gao, AVX-512 (sec.)|AVX-512 speedup (AVX2 time / AVX-512 time)|speed ratio (gf2x time / optimized AVX-512 time)|
+|:----:|:----:|:----:|:----:|:----:|:----:|
+|8| 4.481e-09| 4.663e-09| 4.513e-09| 1.03| 0.99|
+|9| 7.051e-09| 1.168e-08| 1.169e-08| 1.00| 0.60|
+|10| 1.526e-08| 2.202e-08| 2.2e-08| 1.00| 0.69|
+|11| 6.508e-08| 4.733e-08| 4.71e-08| 1.00| 1.38|
+|12| 1.993e-07| 1.507e-07| 1.489e-07| 1.01| 1.34|
+|13| 5.612e-07| 4.443e-07| 4.444e-07| 1.00| 1.26|
+|14| 1.727e-06| 1.344e-06| 1.344e-06| 1.00| 1.28|
+|15| 5.506e-06| 4.074e-06| 4.073e-06| 1.00| 1.35|
+|16| 1.592e-05| 1.228e-05| 1.228e-05| 1.00| 1.30|
+|17| 4.671e-05| 3.673e-05| 2.584e-05| 1.42| 1.81|
+|18| 0.0001276| 7.996e-05| 5.587e-05| 1.43| 2.28|
+|19| 0.0003594| 0.0001728| 0.0001199| 1.44| 3.00|
+|20| 0.0009074| 0.0003725| 0.0002557| 1.46| 3.55|
+|21| 0.002256| 0.0008025| 0.0005496| 1.46| 4.10|
+|22| 0.004549| 0.00172| 0.001177| 1.46| 3.87|
+|23| 0.01026| 0.003716| 0.002554| 1.46| 4.02|
+|24| 0.02471| 0.007868| 0.005403| 1.46| 4.57|
+|25| 0.05034| 0.0167| 0.01147| 1.46| 4.39|
+|26| 0.1224| 0.03536| 0.02433| 1.45| 5.03|
+|27| 0.2496| 0.0745| 0.05129| 1.45| 4.87|
+|28| 0.6028| 0.1638| 0.1154| 1.42| 5.22|
+|29| 1.611| 0.3704| 0.277| 1.34| 5.81|
+|30| 2.512| 0.8471| 0.6764| 1.25| 3.71|
+|31| 6.556| 1.838| 1.499| 1.23| 4.37|
+|32| 14.85| 4.089| 3.418| 1.20| 4.34|
+|33| 58.86| 8.851| 7.537| 1.17| 7.81|
+|34| 91.04| 19.1| 16.31| 1.17| 5.58|
+|35| 388.2| 41.11| 35.58| 1.16| 10.91|
+|36| not enough memory| 89.37| 77.89| 1.15| -|
+|37| not enough memory| 194.9| 170.9| 1.14| -|
+
+Up to $2^{16}$ bits, the optimized variant uses its base case, which has no 512-bit code: both builds have the same times. From $2^{17}$ to $2^{28}$ the 512-bit code makes the optimized variant 1.42 to 1.46 times faster. The gain then decreases with the size, to 1.2 at $2^{32}$ and 1.14 at $2^{37}$: at these sizes a growing part of the time is spent moving data between the memory and the CPU, which wider vectors do not speed up (the memory bandwidth of this CPU is about 64 GB/s for reads at 6400 MT/s, limited by the link between its single core chiplet and the memory controller).
 
 ## Plain variant on the AMD Ryzen 7 9800X3D (December 2026)
 
-The plain variant (see [Plain variant](README.md#plain-variant) for its description) was timed on the same machine as the [main results](README.md#product-computation-time-results), with `product_bench`, with the AVX2 and the AVX-512 code paths, at commit 2075109 (raw numbers in `2026-12-results_in_place.csv`). Its times are compared to those of the optimized variant below. The plain variant gains less from the 512-bit code than the optimized one (1.1 to 1.23 times faster from $2^{17}$ to $2^{28}$, 1.08 to 1.1 from $2^{33}$ on), because the row products of the optimized variant, which process four rows at once with 512-bit vectors, have no equivalent in it; at $2^{9}$ to $2^{11}$, its AVX-512 build is 2 to 6% slower.
+The plain variant (see [Plain variant](README.md#plain-variant) for its description) was timed on the same machine, with 64GB of RAM at 6400 MT/s (see the [previous section](#optimized-variant-on-the-amd-ryzen-7-9800x3d-with-64gb-of-ram-at-6400-mts-december-2026)), with `product_bench`, with the AVX2 and the AVX-512 code paths, at commit 2075109 (raw numbers in `2026-12-results_in_place.csv`). Its times are compared to those of the optimized variant below. The plain variant gains less from the 512-bit code than the optimized one (1.1 to 1.23 times faster from $2^{17}$ to $2^{28}$, 1.08 to 1.1 from $2^{33}$ on), because the row products of the optimized variant, which process four rows at once with 512-bit vectors, have no equivalent in it; at $2^{9}$ to $2^{11}$, its AVX-512 build is 2 to 6% slower.
 
 |Output log2 size|plain Mateer-Gao, AVX2 (sec.)|plain Mateer-Gao, AVX-512 (sec.)|AVX-512 speedup of the plain variant|optimized Mateer-Gao, AVX-512 (sec.)|optimized is faster than plain (AVX-512) by a factor|
 |:----:|:----:|:----:|:----:|:----:|:----:|

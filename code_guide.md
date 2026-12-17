@@ -176,11 +176,14 @@ a 'pure' implementation).
 
 ### Data files
 
-`2026-12-results_in_place.csv` holds the benchmark numbers of the README tables (Ryzen 7 9800X3D:
-gf2x times from `benchmark.sh`, plain and optimized times from `product_bench`, each with the AVX2
-and the AVX-512 code paths; an empty gf2x field means not run). `times.png` and `speed_ratio.png`
-are the plots the README embeds, drawn from that CSV by `plot_results.py` (gf2x and the optimized
-variant only). The plain variant times of that CSV and older results are described in
+`2026-12-results_in_place_128GB_4600.csv` holds the benchmark numbers of the README table (Ryzen 7
+9800X3D with 128GB of RAM at 4600 MT/s: gf2x and optimized variant with the AVX-512 code path, from
+`product_test`; an empty gf2x field means not run). `times.png` and `speed_ratio.png` are the plots
+the README embeds, drawn from that CSV by `plot_results.py` (which also accepts an
+`optimized_avx2` column, and takes the machine description for the titles as third argument).
+`2026-12-results_in_place.csv` holds the numbers measured on the same machine with 64GB of RAM at
+6400 MT/s (gf2x times from `benchmark.sh`, plain and optimized times from `product_bench`, each with
+the AVX2 and the AVX-512 code paths). It and older results are described in
 `other_benchmarks.md`: `2026-10-results_in_place.csv` (5950X, output of `benchmark.sh`) with its plots
 `times_5950x.png` and `speed_ratio_5950x.png`, and `2020-10-results_not_in_place.csv` and
 `2021-05-results_in_place.csv` (3900X; a `0` in the gf2x column means out of memory).
